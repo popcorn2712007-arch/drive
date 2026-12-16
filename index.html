@@ -56,6 +56,7 @@ const CHAR    = '6e400002-b5a3-f393-e0a9-e50e24dcca9e';
 const $ = id => document.getElementById(id);
 const buttons = [...document.querySelectorAll('[data-cmd]')];
 let device = null, ch = null, current = 'S', queue = Promise.resolve();
+let manual = false, reconnecting = false;
 
 function log(msg) {
   $('log').textContent += msg + '\n';
@@ -86,13 +87,33 @@ function setCommand(cmd) {
 
 setInterval(() => { if (current !== 'S') send(current); }, 150);
 
-function onDisconnected() {
-  ch = null; current = 'S';
-  setConnected(false, 'ตัดการเชื่อมต่อแล้ว');
+async function openLink() {
+  const server = await device.gatt.connect();
+  const service = await server.getPrimaryService(SERVICE);
+  ch = await service.getCharacteristic(CHAR);
+  setConnected(true, 'เชื่อมต่อแล้ว: ' + (device.name || 'RC-Car'));
+  send('V' + $('speed').value);
+}
+
+async function onDisconnected() {
+  ch = null; current = 'S'; queue = Promise.resolve();
+  setConnected(false, 'หลุดการเชื่อมต่อ');
+  if (manual) { manual = false; return; }
+  if (reconnecting) return;
+  reconnecting = true;
+  for (let i = 1; i <= 5 && !ch; i++) {
+    log('ต่อใหม่ครั้งที่ ' + i);
+    try {
+      await new Promise(r => setTimeout(r, 1000));
+      await openLink();
+    } catch (e) { log(e.message); }
+  }
+  reconnecting = false;
 }
 
 async function connect(showAll) {
   if (!navigator.bluetooth) return log('เบราว์เซอร์นี้ใช้ Web Bluetooth ไม่ได้');
+  manual = false;
   try {
     log('กำลังค้นหา...');
     device = await navigator.bluetooth.requestDevice(showAll
@@ -100,20 +121,16 @@ async function connect(showAll) {
       : { filters: [{ name: 'RC-Car' }, { services: [SERVICE] }], optionalServices: [SERVICE] });
     device.addEventListener('gattserverdisconnected', onDisconnected);
     log('พบ: ' + (device.name || 'ไม่มีชื่อ') + ' กำลังเชื่อมต่อ...');
-    const server = await device.gatt.connect();
-    const service = await server.getPrimaryService(SERVICE);
-    ch = await service.getCharacteristic(CHAR);
-    setConnected(true, 'เชื่อมต่อแล้ว: ' + (device.name || 'RC-Car'));
-    send('V' + $('speed').value);
+    await openLink();
   } catch (e) {
     log('ผิดพลาด: ' + e.name + ' - ' + e.message);
-    if (device && device.gatt.connected) device.gatt.disconnect();
+    if (device && device.gatt.connected) { manual = true; device.gatt.disconnect(); }
   }
 }
 
 $('connect').onclick = () => connect(false);
 $('all').onclick = () => connect(true);
-$('disconnect').onclick = () => { setCommand('S'); queue.then(() => device.gatt.disconnect()); };
+$('disconnect').onclick = () => { manual = true; setCommand('S'); queue.then(() => device.gatt.disconnect()); };
 
 buttons.forEach(b => {
   b.addEventListener('pointerdown', e => { e.preventDefault(); b.setPointerCapture(e.pointerId); setCommand(b.dataset.cmd); });
@@ -129,7 +146,6 @@ addEventListener('keyup', e => { if (keys[e.key] === current) setCommand('S'); }
 addEventListener('blur', () => setCommand('S'));
 document.addEventListener('visibilitychange', () => { if (document.hidden) setCommand('S'); });
 
-// ตรวจเบราว์เซอร์ตอนเปิดหน้า
 if (!window.isSecureContext) log('ต้องเปิดหน้านี้ผ่าน https');
 else if (!navigator.bluetooth) log('เบราว์เซอร์นี้ไม่รองรับ ให้ใช้ Chrome (Android/คอม) หรือ Bluefy (iPhone)');
 else log('พร้อมเชื่อมต่อ');
