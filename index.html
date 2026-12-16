@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>RC Car Remote</title>
+<style>
+  * { box-sizing: border-box; -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent; }
+  body { margin: 0; min-height: 100vh; background: #0f172a; color: #f8fafc; font-family: system-ui, sans-serif;
+         display: flex; flex-direction: column; align-items: center; gap: 16px; padding: 16px; }
+  h1 { margin: 0; font-size: 22px; }
+  button { border: 0; border-radius: 18px; background: #334155; color: inherit; font-size: 16px; cursor: pointer; }
+  button:disabled { opacity: .35; cursor: default; }
+  .bar { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; }
+  .bar button { padding: 13px 20px; }
+  #connect { background: #2563eb; }
+  #status { display: flex; align-items: center; gap: 8px; }
+  #dot { width: 12px; height: 12px; border-radius: 50%; background: #ef4444; }
+  #dot.on { background: #22c55e; }
+  .pad { display: grid; grid-template-columns: repeat(3, 90px); grid-template-rows: repeat(3, 90px); gap: 10px; }
+  .pad button { font-size: 32px; touch-action: none; }
+  .pad button.active { background: #16a34a; }
+  [data-cmd=F] { grid-area: 1 / 2; }
+  [data-cmd=L] { grid-area: 2 / 1; }
+  [data-cmd=S] { grid-area: 2 / 2; background: #dc2626 !important; }
+  [data-cmd=R] { grid-area: 2 / 3; }
+  [data-cmd=B] { grid-area: 3 / 2; }
+  input[type=range] { width: 280px; }
+  #log { width: 100%; max-width: 360px; height: 120px; overflow: auto; background: #020617; border-radius: 10px;
+         padding: 10px; font: 12px monospace; white-space: pre-wrap; -webkit-user-select: text; user-select: text; }
+</style>
+</head>
+<body>
+  <h1>รีโมตรถบังคับ</h1>
+  <div id="status"><span id="dot"></span><span id="text">ยังไม่ได้เชื่อมต่อ</span></div>
+  <div class="bar">
+    <button id="connect">เชื่อมต่อ RC-Car</button>
+    <button id="all">ค้นหาทุกอุปกรณ์</button>
+    <button id="disconnect" disabled>ตัดการเชื่อมต่อ</button>
+  </div>
+  <div class="pad">
+    <button data-cmd="F" disabled>▲</button>
+    <button data-cmd="L" disabled>◀</button>
+    <button data-cmd="S" disabled>■</button>
+    <button data-cmd="R" disabled>▶</button>
+    <button data-cmd="B" disabled>▼</button>
+  </div>
+  <label>ความเร็ว <span id="val">200</span><br>
+    <input id="speed" type="range" min="100" max="255" value="200">
+  </label>
+  <div id="log"></div>
+
+<script>
+const SERVICE = '6e400001-b5a3-f393-e0a9-e50e24dcca9e';
+const CHAR    = '6e400002-b5a3-f393-e0a9-e50e24dcca9e';
+const $ = id => document.getElementById(id);
+const buttons = [...document.querySelectorAll('[data-cmd]')];
+let device = null, ch = null, current = 'S', queue = Promise.resolve();
+
+function log(msg) {
+  $('log').textContent += msg + '\n';
+  $('log').scrollTop = $('log').scrollHeight;
+}
+
+function setConnected(on, msg) {
+  buttons.forEach(b => { b.disabled = !on; b.classList.remove('active'); });
+  $('disconnect').disabled = !on;
+  $('connect').disabled = on;
+  $('all').disabled = on;
+  $('dot').classList.toggle('on', on);
+  $('text').textContent = msg;
+  log(msg);
+}
+
+function send(text) {
+  queue = queue.then(() => ch && ch.writeValueWithoutResponse(new TextEncoder().encode(text)))
+               .catch(err => log('ส่งคำสั่งไม่สำเร็จ: ' + err.message));
+}
+
+function setCommand(cmd) {
+  if (!ch) return;
+  current = cmd;
+  buttons.forEach(b => b.classList.toggle('active', b.dataset.cmd === cmd && cmd !== 'S'));
+  send(cmd);
+}
+
+setInterval(() => { if (current !== 'S') send(current); }, 150);
+
+function onDisconnected() {
+  ch = null; current = 'S';
+  setConnected(false, 'ตัดการเชื่อมต่อแล้ว');
+}
+
+async function connect(showAll) {
+  if (!navigator.bluetooth) return log('เบราว์เซอร์นี้ใช้ Web Bluetooth ไม่ได้');
+  try {
+    log('กำลังค้นหา...');
+    device = await navigator.bluetooth.requestDevice(showAll
+      ? { acceptAllDevices: true, optionalServices: [SERVICE] }
+      : { filters: [{ name: 'RC-Car' }, { services: [SERVICE] }], optionalServices: [SERVICE] });
+    device.addEventListener('gattserverdisconnected', onDisconnected);
+    log('พบ: ' + (device.name || 'ไม่มีชื่อ') + ' กำลังเชื่อมต่อ...');
+    const server = await device.gatt.connect();
+    const service = await server.getPrimaryService(SERVICE);
+    ch = await service.getCharacteristic(CHAR);
+    setConnected(true, 'เชื่อมต่อแล้ว: ' + (device.name || 'RC-Car'));
+    send('V' + $('speed').value);
+  } catch (e) {
+    log('ผิดพลาด: ' + e.name + ' - ' + e.message);
+    if (device && device.gatt.connected) device.gatt.disconnect();
+  }
+}
+
+$('connect').onclick = () => connect(false);
+$('all').onclick = () => connect(true);
+$('disconnect').onclick = () => { setCommand('S'); queue.then(() => device.gatt.disconnect()); };
+
+buttons.forEach(b => {
+  b.addEventListener('pointerdown', e => { e.preventDefault(); b.setPointerCapture(e.pointerId); setCommand(b.dataset.cmd); });
+  ['pointerup', 'pointercancel', 'lostpointercapture'].forEach(ev => b.addEventListener(ev, () => setCommand('S')));
+  b.addEventListener('contextmenu', e => e.preventDefault());
+});
+
+$('speed').oninput = e => { $('val').textContent = e.target.value; if (ch) send('V' + e.target.value); };
+
+const keys = { ArrowUp: 'F', ArrowDown: 'B', ArrowLeft: 'L', ArrowRight: 'R', ' ': 'S' };
+addEventListener('keydown', e => { if (keys[e.key]) { e.preventDefault(); if (!e.repeat) setCommand(keys[e.key]); } });
+addEventListener('keyup', e => { if (keys[e.key] === current) setCommand('S'); });
+addEventListener('blur', () => setCommand('S'));
+document.addEventListener('visibilitychange', () => { if (document.hidden) setCommand('S'); });
+
+// ตรวจเบราว์เซอร์ตอนเปิดหน้า
+if (!window.isSecureContext) log('ต้องเปิดหน้านี้ผ่าน https');
+else if (!navigator.bluetooth) log('เบราว์เซอร์นี้ไม่รองรับ ให้ใช้ Chrome (Android/คอม) หรือ Bluefy (iPhone)');
+else log('พร้อมเชื่อมต่อ');
+</script>
+</body>
+</html>
